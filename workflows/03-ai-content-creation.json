@@ -1,0 +1,399 @@
+{
+  "name": "03 - AI Content Creation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "content-brief",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Content Brief Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300],
+      "webhookId": "content-brief-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, message: 'Content generation started', requestId: $json.requestId }) }}"
+      },
+      "id": "webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [400, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse and validate content brief\nconst brief = $input.first().json;\n\nconst parsed = {\n  requestId: brief.requestId || Date.now().toString(),\n  topic: brief.topic || brief.title || brief.subject,\n  contentType: (brief.contentType || brief.type || 'blog').toLowerCase(),\n  tone: brief.tone || 'professional',\n  audience: brief.audience || brief.targetAudience || 'general',\n  keywords: brief.keywords || [],\n  length: brief.length || 'medium',\n  additionalContext: brief.context || brief.notes || '',\n  callToAction: brief.cta || brief.callToAction || '',\n  brand: brief.brand || brief.brandName || '',\n  createdAt: new Date().toISOString()\n};\n\nif (!parsed.topic) {\n  throw new Error('Topic/title is required');\n}\n\n// Determine length guidelines\nconst lengthGuide = {\n  short: { blog: '300-500 words', social: '50-100 words', email: '100-200 words' },\n  medium: { blog: '800-1200 words', social: '100-200 words', email: '200-400 words' },\n  long: { blog: '1500-2500 words', social: '200-300 words', email: '400-600 words' }\n};\n\nparsed.lengthGuideline = lengthGuide[parsed.length]?.[parsed.contentType] || lengthGuide.medium.blog;\n\nreturn [{ json: parsed }];"
+      },
+      "id": "parse-brief",
+      "name": "Parse Content Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-blog",
+              "leftValue": "={{ $json.contentType }}",
+              "rightValue": "blog",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "is-social",
+              "leftValue": "={{ $json.contentType }}",
+              "rightValue": "social",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "is-email",
+              "leftValue": "={{ $json.contentType }}",
+              "rightValue": "email",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "content-type-switch",
+      "name": "Content Type Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [600, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.7
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are an expert content writer specializing in blog posts. Write engaging, SEO-optimized content that provides real value to readers.\n\nFormat your response as:\n# [Compelling Title]\n\n[Introduction paragraph]\n\n## [Section Headers]\n[Content]\n\n## Conclusion\n[Wrap up with key takeaways]\n\n---\n**Meta Description:** [150 character SEO meta description]\n**Keywords:** [comma-separated list]",
+              "role": "system"
+            },
+            {
+              "content": "=Write a blog post with these specifications:\n\n**Topic:** {{ $json.topic }}\n**Tone:** {{ $json.tone }}\n**Target Audience:** {{ $json.audience }}\n**Length:** {{ $json.lengthGuideline }}\n**Keywords to include:** {{ $json.keywords.join(', ') || 'None specified' }}\n**Additional Context:** {{ $json.additionalContext || 'None' }}\n**Brand Voice:** {{ $json.brand || 'Professional and approachable' }}\n**Call to Action:** {{ $json.callToAction || 'None specified' }}",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "id": "generate-blog",
+      "name": "Generate Blog Post",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [850, 150],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.8
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a social media expert who creates viral, engaging content. Create content optimized for multiple platforms.\n\nFormat your response as:\n\n## LinkedIn\n[Professional post with emojis, 150-200 words]\n\n## Twitter/X\n[Thread of 3-5 tweets, each under 280 characters]\n\n## Instagram\n[Caption with hashtags, emojis, and line breaks for readability]\n\n## Facebook\n[Conversational post with a question to drive engagement]",
+              "role": "system"
+            },
+            {
+              "content": "=Create social media content for:\n\n**Topic:** {{ $json.topic }}\n**Tone:** {{ $json.tone }}\n**Target Audience:** {{ $json.audience }}\n**Key Message:** {{ $json.additionalContext || 'Focus on the main topic' }}\n**Brand:** {{ $json.brand || 'Professional brand' }}\n**Call to Action:** {{ $json.callToAction || 'Engage with the content' }}",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "id": "generate-social",
+      "name": "Generate Social Posts",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [850, 350],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.6
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are an email marketing expert who writes high-converting emails. Create emails that get opened and drive action.\n\nFormat your response as:\n\n**Subject Line Options:**\n1. [Option 1]\n2. [Option 2]\n3. [Option 3]\n\n**Preview Text:** [40-60 characters]\n\n---\n\n**Email Body:**\n\n[Greeting]\n\n[Opening hook]\n\n[Main content - keep paragraphs short, 2-3 sentences max]\n\n[Call to action]\n\n[Sign off]\n\n---\n\n**A/B Test Suggestion:** [Alternative approach to test]",
+              "role": "system"
+            },
+            {
+              "content": "=Write an email for:\n\n**Topic/Purpose:** {{ $json.topic }}\n**Tone:** {{ $json.tone }}\n**Target Audience:** {{ $json.audience }}\n**Length:** {{ $json.lengthGuideline }}\n**Context:** {{ $json.additionalContext || 'Standard promotional email' }}\n**Brand:** {{ $json.brand || 'Professional brand' }}\n**Primary CTA:** {{ $json.callToAction || 'Click to learn more' }}",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "id": "generate-email",
+      "name": "Generate Email",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [850, 550],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge original brief with generated content\nconst brief = $('Parse Content Brief').first().json;\nconst contentNode = $input.first();\n\nconst result = {\n  ...brief,\n  generatedContent: contentNode.json.message?.content || contentNode.json.text,\n  status: 'generated',\n  generatedAt: new Date().toISOString()\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "format-blog",
+      "name": "Format Blog Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 150]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge original brief with generated content\nconst brief = $('Parse Content Brief').first().json;\nconst contentNode = $input.first();\n\nconst result = {\n  ...brief,\n  generatedContent: contentNode.json.message?.content || contentNode.json.text,\n  status: 'generated',\n  generatedAt: new Date().toISOString()\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "format-social",
+      "name": "Format Social Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 350]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge original brief with generated content\nconst brief = $('Parse Content Brief').first().json;\nconst contentNode = $input.first();\n\nconst result = {\n  ...brief,\n  generatedContent: contentNode.json.message?.content || contentNode.json.text,\n  status: 'generated',\n  generatedAt: new Date().toISOString()\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "format-email",
+      "name": "Format Email Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 550]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "id": "merge-outputs",
+      "name": "Merge All Outputs",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1300, 350]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "parent": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "={{ $json.topic }} - {{ $json.contentType.toUpperCase() }}",
+        "properties": {
+          "property": [
+            {
+              "key": "Status",
+              "type": "select",
+              "selectValue": "For Review"
+            },
+            {
+              "key": "Content Type",
+              "type": "select",
+              "selectValue": "={{ $json.contentType }}"
+            },
+            {
+              "key": "Created",
+              "type": "date",
+              "dateValue": "={{ $json.createdAt }}"
+            },
+            {
+              "key": "Request ID",
+              "type": "richText",
+              "richTextValue": "={{ $json.requestId }}"
+            }
+          ]
+        },
+        "content": "={{ $json.generatedContent }}"
+      },
+      "id": "save-to-notion",
+      "name": "Save to Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1500, 350],
+      "credentials": {
+        "notionApi": {
+          "id": "NOTION_CREDENTIAL_ID",
+          "name": "Notion Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.CONTENT_REVIEW_EMAIL || 'team@yourcompany.com' }}",
+        "subject": "=📝 New Content Ready for Review: {{ $json.topic }}",
+        "emailType": "html",
+        "html": "=<h2>New Content Generated</h2>\n<p><strong>Topic:</strong> {{ $json.topic }}</p>\n<p><strong>Type:</strong> {{ $json.contentType }}</p>\n<p><strong>Request ID:</strong> {{ $json.requestId }}</p>\n<p><strong>Generated:</strong> {{ $json.generatedAt }}</p>\n<hr>\n<h3>Preview:</h3>\n<div style=\"background: #f5f5f5; padding: 15px; border-radius: 8px;\">\n{{ $json.generatedContent.substring(0, 500) }}...\n</div>\n<br>\n<a href=\"https://notion.so\" style=\"background: #000; color: #fff; padding: 10px 20px; text-decoration: none; border-radius: 5px;\">Review in Notion</a>"
+      },
+      "id": "notify-email",
+      "name": "Notify for Review",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1700, 350],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## AI Content Creation Workflow\n\n### Supported Content Types:\n- `blog` - Full blog post with SEO elements\n- `social` - Multi-platform social posts\n- `email` - Marketing email with subject lines\n\n### Sample Webhook Payload:\n```json\n{\n  \"topic\": \"10 Ways AI is Transforming Business\",\n  \"contentType\": \"blog\",\n  \"tone\": \"professional yet engaging\",\n  \"audience\": \"business owners\",\n  \"keywords\": [\"AI\", \"automation\", \"productivity\"],\n  \"length\": \"medium\",\n  \"callToAction\": \"Book a demo\",\n  \"brand\": \"TechCorp\"\n}\n```\n\n### Setup:\n1. Replace `OPENAI_CREDENTIAL_ID`\n2. Replace `NOTION_CREDENTIAL_ID`\n3. Replace `YOUR_NOTION_DATABASE_ID`\n4. Configure SMTP for notifications",
+        "height": 420,
+        "width": 360
+      },
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-80, 140]
+    }
+  ],
+  "connections": {
+    "Content Brief Webhook": {
+      "main": [
+        [
+          { "node": "Parse Content Brief", "type": "main", "index": 0 },
+          { "node": "Webhook Response", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse Content Brief": {
+      "main": [
+        [
+          { "node": "Content Type Router", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Content Type Router": {
+      "main": [
+        [
+          { "node": "Generate Blog Post", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Generate Social Posts", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Generate Email", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate Blog Post": {
+      "main": [
+        [
+          { "node": "Format Blog Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate Social Posts": {
+      "main": [
+        [
+          { "node": "Format Social Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate Email": {
+      "main": [
+        [
+          { "node": "Format Email Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Blog Output": {
+      "main": [
+        [
+          { "node": "Merge All Outputs", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Social Output": {
+      "main": [
+        [
+          { "node": "Merge All Outputs", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format Email Output": {
+      "main": [
+        [
+          { "node": "Merge All Outputs", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Merge All Outputs": {
+      "main": [
+        [
+          { "node": "Save to Notion", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Save to Notion": {
+      "main": [
+        [
+          { "node": "Notify for Review", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "ai-content" },
+    { "name": "openai" },
+    { "name": "notion" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-21T20:00:00.000Z",
+  "versionId": "1"
+}

@@ -1,0 +1,335 @@
+{
+  "name": "04 - Meeting Summaries & Tasks",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "fireflies-webhook",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Fireflies Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300],
+      "webhookId": "fireflies-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, message: 'Meeting processed' }) }}"
+      },
+      "id": "webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [400, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Fireflies webhook data\nconst data = $input.first().json;\n\n// Fireflies sends different webhook formats\nconst meeting = {\n  id: data.meetingId || data.id || data.meeting_id,\n  title: data.title || data.meeting_title || 'Untitled Meeting',\n  date: data.date || data.meeting_date || data.dateString,\n  duration: data.duration || data.meeting_duration,\n  transcript: data.transcript || data.sentences?.map(s => `${s.speaker}: ${s.text}`).join('\\n') || '',\n  summary: data.summary || '',\n  attendees: data.attendees || data.participants || [],\n  host: data.host || data.organizer || '',\n  actionItems: data.action_items || data.actionItems || [],\n  audioUrl: data.audio_url || '',\n  videoUrl: data.video_url || '',\n  createdAt: new Date().toISOString()\n};\n\n// Extract attendee emails if available\nmeeting.attendeeEmails = meeting.attendees\n  .map(a => a.email || a)\n  .filter(e => e && e.includes('@'));\n\nreturn [{ json: meeting }];"
+      },
+      "id": "parse-meeting",
+      "name": "Parse Meeting Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fireflies.ai/graphql",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"query\": \"query Transcript($transcriptId: String!) { transcript(id: $transcriptId) { id title date duration transcript_url sentences { speaker_name text } action_items { text assignee due_date } summary { overview action_items } } }\",\n  \"variables\": { \"transcriptId\": \"{{ $json.id }}\" }\n}"
+      },
+      "id": "get-full-transcript",
+      "name": "Get Full Transcript",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [600, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "FIREFLIES_CREDENTIAL_ID",
+          "name": "Fireflies API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.3
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are an expert meeting analyst. Analyze the meeting transcript and provide a structured summary.\n\nRespond in this exact JSON format:\n{\n  \"executiveSummary\": \"2-3 sentence overview of the meeting\",\n  \"keyDecisions\": [\"decision 1\", \"decision 2\"],\n  \"actionItems\": [\n    {\n      \"task\": \"description of task\",\n      \"assignee\": \"person name or 'Unassigned'\",\n      \"dueDate\": \"YYYY-MM-DD or 'TBD'\",\n      \"priority\": \"high/medium/low\"\n    }\n  ],\n  \"discussionTopics\": [\"topic 1\", \"topic 2\"],\n  \"followUps\": [\"follow up item 1\"],\n  \"sentiment\": \"positive/neutral/negative\",\n  \"nextMeeting\": \"date/time if mentioned or 'Not specified'\"\n}",
+              "role": "system"
+            },
+            {
+              "content": "=Analyze this meeting:\n\n**Meeting Title:** {{ $('Parse Meeting Data').first().json.title }}\n**Date:** {{ $('Parse Meeting Data').first().json.date }}\n**Duration:** {{ $('Parse Meeting Data').first().json.duration }} minutes\n**Attendees:** {{ $('Parse Meeting Data').first().json.attendees.join(', ') || 'Not specified' }}\n\n**Transcript:**\n{{ $json.data?.transcript?.sentences?.map(s => s.speaker_name + ': ' + s.text).join('\\n') || $('Parse Meeting Data').first().json.transcript || 'No transcript available' }}\n\n**Existing Summary (if any):**\n{{ $json.data?.transcript?.summary?.overview || $('Parse Meeting Data').first().json.summary || 'None' }}",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "id": "ai-analyze",
+      "name": "AI Meeting Analysis",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [800, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse AI analysis and merge with meeting data\nconst meeting = $('Parse Meeting Data').first().json;\nconst aiResponse = $input.first().json.message.content;\n\nlet analysis;\ntry {\n  const jsonMatch = aiResponse.match(/\\{[\\s\\S]*\\}/);\n  analysis = JSON.parse(jsonMatch ? jsonMatch[0] : aiResponse);\n} catch (e) {\n  analysis = {\n    executiveSummary: 'Unable to parse AI analysis',\n    keyDecisions: [],\n    actionItems: [],\n    discussionTopics: [],\n    followUps: [],\n    sentiment: 'neutral',\n    nextMeeting: 'Not specified'\n  };\n}\n\nconst enriched = {\n  ...meeting,\n  analysis,\n  processedAt: new Date().toISOString()\n};\n\nreturn [{ json: enriched }];"
+      },
+      "id": "parse-analysis",
+      "name": "Parse AI Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate tasks from action items\nconst meeting = $input.first().json;\nconst actionItems = meeting.analysis.actionItems || [];\n\nconst tasks = actionItems.map((item, index) => ({\n  json: {\n    taskName: item.task,\n    assignee: item.assignee,\n    dueDate: item.dueDate !== 'TBD' ? item.dueDate : null,\n    priority: item.priority,\n    meetingId: meeting.id,\n    meetingTitle: meeting.title,\n    index: index + 1\n  }\n}));\n\nreturn tasks.length > 0 ? tasks : [{ json: { noTasks: true } }];"
+      },
+      "id": "extract-tasks",
+      "name": "Extract Action Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-tasks",
+              "leftValue": "={{ $json.noTasks }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notTrue"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-tasks",
+      "name": "Has Tasks?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1400, 200]
+    },
+    {
+      "parameters": {
+        "resource": "task",
+        "listId": "YOUR_CLICKUP_LIST_ID",
+        "name": "={{ $json.taskName }}",
+        "additionalFields": {
+          "assignees": [],
+          "dueDate": "={{ $json.dueDate }}",
+          "priority": "={{ { 'high': 1, 'medium': 3, 'low': 4 }[$json.priority] || 3 }}",
+          "description": "=**From Meeting:** {{ $json.meetingTitle }}\n**Meeting ID:** {{ $json.meetingId }}\n\n---\n\n{{ $json.taskName }}"
+        }
+      },
+      "id": "create-clickup-task",
+      "name": "Create ClickUp Task",
+      "type": "n8n-nodes-base.clickUp",
+      "typeVersion": 1,
+      "position": [1600, 100],
+      "credentials": {
+        "clickUpApi": {
+          "id": "CLICKUP_CREDENTIAL_ID",
+          "name": "ClickUp Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "parent": {
+          "__rl": true,
+          "value": "YOUR_NOTION_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "={{ $('Parse Meeting Data').first().json.title }}",
+        "properties": {
+          "property": [
+            {
+              "key": "Status",
+              "type": "select",
+              "selectValue": "Completed"
+            },
+            {
+              "key": "Date",
+              "type": "date",
+              "dateValue": "={{ $('Parse Meeting Data').first().json.date }}"
+            },
+            {
+              "key": "Attendees",
+              "type": "richText",
+              "richTextValue": "={{ $('Parse Meeting Data').first().json.attendees.join(', ') }}"
+            }
+          ]
+        },
+        "content": "=## Executive Summary\n{{ $('Parse AI Analysis').first().json.analysis.executiveSummary }}\n\n## Key Decisions\n{{ $('Parse AI Analysis').first().json.analysis.keyDecisions.map(d => '- ' + d).join('\\n') }}\n\n## Action Items\n{{ $('Parse AI Analysis').first().json.analysis.actionItems.map(a => '- [ ] ' + a.task + ' (@' + a.assignee + ', Due: ' + a.dueDate + ')').join('\\n') }}\n\n## Discussion Topics\n{{ $('Parse AI Analysis').first().json.analysis.discussionTopics.map(t => '- ' + t).join('\\n') }}\n\n## Follow-ups\n{{ $('Parse AI Analysis').first().json.analysis.followUps.map(f => '- ' + f).join('\\n') }}\n\n---\n**Next Meeting:** {{ $('Parse AI Analysis').first().json.analysis.nextMeeting }}\n**Sentiment:** {{ $('Parse AI Analysis').first().json.analysis.sentiment }}"
+      },
+      "id": "save-to-notion",
+      "name": "Save Summary to Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1200, 400],
+      "credentials": {
+        "notionApi": {
+          "id": "NOTION_CREDENTIAL_ID",
+          "name": "Notion Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{ $json.contactId }}",
+        "updateFields": {
+          "notes": "=**Meeting:** {{ $('Parse Meeting Data').first().json.title }}\n**Date:** {{ $('Parse Meeting Data').first().json.date }}\n\n{{ $('Parse AI Analysis').first().json.analysis.executiveSummary }}"
+        }
+      },
+      "id": "update-crm",
+      "name": "Update CRM Notes",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [1400, 500],
+      "disabled": true,
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      },
+      "notes": "Enable and configure if you want to update GHL contact notes"
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Parse Meeting Data').first().json.attendeeEmails.join(', ') }}",
+        "subject": "=📋 Meeting Summary: {{ $('Parse Meeting Data').first().json.title }}",
+        "emailType": "html",
+        "html": "=<h2>Meeting Summary</h2>\n<p><strong>Meeting:</strong> {{ $('Parse Meeting Data').first().json.title }}</p>\n<p><strong>Date:</strong> {{ $('Parse Meeting Data').first().json.date }}</p>\n<p><strong>Duration:</strong> {{ $('Parse Meeting Data').first().json.duration }} minutes</p>\n\n<h3>Executive Summary</h3>\n<p>{{ $('Parse AI Analysis').first().json.analysis.executiveSummary }}</p>\n\n<h3>Key Decisions</h3>\n<ul>\n{{ $('Parse AI Analysis').first().json.analysis.keyDecisions.map(d => '<li>' + d + '</li>').join('') }}\n</ul>\n\n<h3>Action Items</h3>\n<table style=\"border-collapse: collapse; width: 100%;\">\n<tr style=\"background: #f5f5f5;\"><th style=\"padding: 8px; border: 1px solid #ddd;\">Task</th><th style=\"padding: 8px; border: 1px solid #ddd;\">Assignee</th><th style=\"padding: 8px; border: 1px solid #ddd;\">Due Date</th></tr>\n{{ $('Parse AI Analysis').first().json.analysis.actionItems.map(a => '<tr><td style=\"padding: 8px; border: 1px solid #ddd;\">' + a.task + '</td><td style=\"padding: 8px; border: 1px solid #ddd;\">' + a.assignee + '</td><td style=\"padding: 8px; border: 1px solid #ddd;\">' + a.dueDate + '</td></tr>').join('') }}\n</table>\n\n<p><strong>Next Meeting:</strong> {{ $('Parse AI Analysis').first().json.analysis.nextMeeting }}</p>\n\n<hr>\n<p style=\"color: #666; font-size: 12px;\">This summary was automatically generated from your meeting recording.</p>"
+      },
+      "id": "email-attendees",
+      "name": "Email Summary to Attendees",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1600, 400],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Meeting Summaries & Task Creation\n\n### Integration with Fireflies:\n1. In Fireflies, go to Settings → Integrations → Webhooks\n2. Add your n8n webhook URL\n3. Select events to trigger on (Transcription Complete)\n\n### Alternative: ClickUp or Notion for Tasks\nThis workflow uses ClickUp by default. To use Notion:\n1. Disable the ClickUp node\n2. Modify 'Save Summary to Notion' to also create task items\n\n### Setup Requirements:\n1. Replace `FIREFLIES_CREDENTIAL_ID`\n2. Replace `OPENAI_CREDENTIAL_ID`\n3. Replace `NOTION_CREDENTIAL_ID`\n4. Replace `CLICKUP_CREDENTIAL_ID` & `YOUR_CLICKUP_LIST_ID`\n5. Configure SMTP for email notifications",
+        "height": 360,
+        "width": 380
+      },
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-80, 160]
+    }
+  ],
+  "connections": {
+    "Fireflies Webhook": {
+      "main": [
+        [
+          { "node": "Parse Meeting Data", "type": "main", "index": 0 },
+          { "node": "Webhook Response", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse Meeting Data": {
+      "main": [
+        [
+          { "node": "Get Full Transcript", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Get Full Transcript": {
+      "main": [
+        [
+          { "node": "AI Meeting Analysis", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Meeting Analysis": {
+      "main": [
+        [
+          { "node": "Parse AI Analysis", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse AI Analysis": {
+      "main": [
+        [
+          { "node": "Extract Action Items", "type": "main", "index": 0 },
+          { "node": "Save Summary to Notion", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Extract Action Items": {
+      "main": [
+        [
+          { "node": "Has Tasks?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Has Tasks?": {
+      "main": [
+        [
+          { "node": "Create ClickUp Task", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "Save Summary to Notion": {
+      "main": [
+        [
+          { "node": "Email Summary to Attendees", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "meeting-intelligence" },
+    { "name": "fireflies" },
+    { "name": "ai-powered" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-21T20:00:00.000Z",
+  "versionId": "1"
+}

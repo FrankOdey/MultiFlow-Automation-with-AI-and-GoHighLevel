@@ -1,0 +1,395 @@
+{
+  "name": "02 - CRM Bi-Directional Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Hourly Sync",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "crm-sync-trigger",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Manual Sync Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 500],
+      "webhookId": "crm-sync-webhook"
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "getAll",
+        "locationId": "={{ $env.GHL_LOCATION_ID }}",
+        "returnAll": false,
+        "limit": 100,
+        "filters": {
+          "updatedAfter": "={{ DateTime.now().minus({hours: 2}).toISO() }}"
+        }
+      },
+      "id": "ghl-get-contacts",
+      "name": "Get GHL Contacts",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [450, 300],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "list",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "filterByFormula": "=DATETIME_DIFF(NOW(), {Last Modified}, 'hours') < 2"
+      },
+      "id": "airtable-get-records",
+      "name": "Get Airtable Records",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [450, 500],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get contacts from both sources\nconst ghlContacts = $('Get GHL Contacts').all().map(item => item.json);\nconst airtableRecords = $('Get Airtable Records').all().map(item => item.json);\n\n// Create lookup maps by email\nconst ghlByEmail = new Map();\nghlContacts.forEach(c => {\n  if (c.email) ghlByEmail.set(c.email.toLowerCase(), c);\n});\n\nconst airtableByEmail = new Map();\nairtableRecords.forEach(r => {\n  if (r.fields?.Email) airtableByEmail.set(r.fields.Email.toLowerCase(), r);\n});\n\nconst syncActions = [];\n\n// Check GHL contacts for sync\nghlContacts.forEach(ghl => {\n  if (!ghl.email) return;\n  const email = ghl.email.toLowerCase();\n  const airtable = airtableByEmail.get(email);\n  \n  if (!airtable) {\n    // GHL contact not in Airtable - create\n    syncActions.push({\n      action: 'create_in_airtable',\n      email: email,\n      ghlId: ghl.id,\n      data: {\n        Email: ghl.email,\n        'First Name': ghl.firstName,\n        'Last Name': ghl.lastName,\n        Phone: ghl.phone,\n        Company: ghl.companyName,\n        'GHL ID': ghl.id,\n        Source: 'GHL Sync',\n        'Last Synced': new Date().toISOString()\n      }\n    });\n  } else {\n    // Both exist - check for updates (GHL wins on conflict for now)\n    const ghlUpdated = new Date(ghl.dateUpdated || ghl.dateAdded);\n    const airtableUpdated = new Date(airtable.fields['Last Modified'] || 0);\n    \n    if (ghlUpdated > airtableUpdated) {\n      syncActions.push({\n        action: 'update_airtable',\n        email: email,\n        ghlId: ghl.id,\n        airtableId: airtable.id,\n        data: {\n          'First Name': ghl.firstName,\n          'Last Name': ghl.lastName,\n          Phone: ghl.phone,\n          Company: ghl.companyName,\n          'Last Synced': new Date().toISOString()\n        }\n      });\n    }\n  }\n});\n\n// Check Airtable records for sync to GHL\nairtableRecords.forEach(at => {\n  if (!at.fields?.Email) return;\n  const email = at.fields.Email.toLowerCase();\n  const ghl = ghlByEmail.get(email);\n  \n  if (!ghl) {\n    // Airtable record not in GHL - create\n    syncActions.push({\n      action: 'create_in_ghl',\n      email: email,\n      airtableId: at.id,\n      data: {\n        email: at.fields.Email,\n        firstName: at.fields['First Name'],\n        lastName: at.fields['Last Name'],\n        phone: at.fields.Phone,\n        companyName: at.fields.Company\n      }\n    });\n  }\n});\n\nreturn syncActions.map(action => ({ json: action }));"
+      },
+      "id": "compare-sync",
+      "name": "Compare & Plan Sync",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "create-airtable",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "create_in_airtable",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "update-airtable",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "update_airtable",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "create-ghl",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "create_in_ghl",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "action-switch",
+      "name": "Route by Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "fields": {
+          "Email": "={{ $json.data.Email }}",
+          "First Name": "={{ $json.data['First Name'] }}",
+          "Last Name": "={{ $json.data['Last Name'] }}",
+          "Phone": "={{ $json.data.Phone }}",
+          "Company": "={{ $json.data.Company }}",
+          "GHL ID": "={{ $json.data['GHL ID'] }}",
+          "Source": "={{ $json.data.Source }}",
+          "Last Synced": "={{ $json.data['Last Synced'] }}"
+        }
+      },
+      "id": "airtable-create",
+      "name": "Create in Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1150, 200],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Contacts",
+          "mode": "name"
+        },
+        "id": "={{ $json.airtableId }}",
+        "fields": {
+          "First Name": "={{ $json.data['First Name'] }}",
+          "Last Name": "={{ $json.data['Last Name'] }}",
+          "Phone": "={{ $json.data.Phone }}",
+          "Company": "={{ $json.data.Company }}",
+          "Last Synced": "={{ $json.data['Last Synced'] }}"
+        }
+      },
+      "id": "airtable-update",
+      "name": "Update in Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1150, 400],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "create",
+        "locationId": "={{ $env.GHL_LOCATION_ID }}",
+        "email": "={{ $json.data.email }}",
+        "additionalFields": {
+          "firstName": "={{ $json.data.firstName }}",
+          "lastName": "={{ $json.data.lastName }}",
+          "phone": "={{ $json.data.phone }}",
+          "companyName": "={{ $json.data.companyName }}",
+          "tags": ["airtable-sync"],
+          "source": "Airtable Sync"
+        }
+      },
+      "id": "ghl-create",
+      "name": "Create in GHL",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [1150, 600],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "mergeByPosition": {
+          "joinMode": "enrichFirstWithMatching"
+        },
+        "options": {}
+      },
+      "id": "merge-results",
+      "name": "Merge Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1400, 400]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sync Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $now.toISO() }}",
+            "Action": "={{ $json.action }}",
+            "Email": "={{ $json.email }}",
+            "GHL ID": "={{ $json.ghlId || '' }}",
+            "Airtable ID": "={{ $json.airtableId || '' }}",
+            "Status": "Success"
+          }
+        }
+      },
+      "id": "log-sync",
+      "name": "Log Sync to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1600, 400],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## CRM Bi-Directional Sync\n\n### How It Works:\n1. Runs hourly (or manual webhook trigger)\n2. Fetches recently updated contacts from GHL & Airtable\n3. Compares by email address\n4. Creates/updates records in both directions\n5. Logs all sync actions to Google Sheets\n\n### Setup:\n1. Replace credential IDs with your actual credentials\n2. Replace `YOUR_AIRTABLE_BASE_ID` with your base ID\n3. Replace `YOUR_GOOGLE_SHEET_ID` with your sheet ID\n4. Set `GHL_LOCATION_ID` environment variable\n\n### Airtable Fields Required:\n- Email (Primary)\n- First Name\n- Last Name\n- Phone\n- Company\n- GHL ID\n- Source\n- Last Synced\n- Last Modified (formula or automation)",
+        "height": 400,
+        "width": 380
+      },
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-80, 180]
+    }
+  ],
+  "connections": {
+    "Hourly Sync": {
+      "main": [
+        [
+          { "node": "Get GHL Contacts", "type": "main", "index": 0 },
+          { "node": "Get Airtable Records", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Manual Sync Trigger": {
+      "main": [
+        [
+          { "node": "Get GHL Contacts", "type": "main", "index": 0 },
+          { "node": "Get Airtable Records", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Get GHL Contacts": {
+      "main": [
+        [
+          { "node": "Compare & Plan Sync", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Get Airtable Records": {
+      "main": [
+        [
+          { "node": "Compare & Plan Sync", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Compare & Plan Sync": {
+      "main": [
+        [
+          { "node": "Route by Action", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Route by Action": {
+      "main": [
+        [
+          { "node": "Create in Airtable", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Update in Airtable", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Create in GHL", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Create in Airtable": {
+      "main": [
+        [
+          { "node": "Merge Results", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Update in Airtable": {
+      "main": [
+        [
+          { "node": "Merge Results", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Create in GHL": {
+      "main": [
+        [
+          { "node": "Merge Results", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Merge Results": {
+      "main": [
+        [
+          { "node": "Log Sync to Sheets", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "crm-sync" },
+    { "name": "gohighlevel" },
+    { "name": "airtable" }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2026-01-21T20:00:00.000Z",
+  "versionId": "1"
+}

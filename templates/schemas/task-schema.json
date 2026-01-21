@@ -1,0 +1,90 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Task Schema",
+  "description": "Standard schema for task data from meeting summaries and reminders",
+  "type": "object",
+  "required": ["title"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Unique task identifier"
+    },
+    "title": {
+      "type": "string",
+      "description": "Task title/name"
+    },
+    "description": {
+      "type": "string",
+      "description": "Detailed task description"
+    },
+    "assignee": {
+      "type": "string",
+      "description": "Person responsible for the task"
+    },
+    "assigneeEmail": {
+      "type": "string",
+      "format": "email",
+      "description": "Assignee's email address"
+    },
+    "dueDate": {
+      "type": ["string", "null"],
+      "format": "date",
+      "description": "Due date in YYYY-MM-DD format"
+    },
+    "priority": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"],
+      "description": "Task priority level"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "in_progress", "completed", "cancelled"],
+      "default": "pending",
+      "description": "Current task status"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["meeting", "manual", "reminder", "workflow"],
+      "description": "Where the task originated"
+    },
+    "sourceId": {
+      "type": "string",
+      "description": "ID of source (e.g., meeting ID)"
+    },
+    "sourceName": {
+      "type": "string",
+      "description": "Name of source (e.g., meeting title)"
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Tags for categorization"
+    },
+    "notificationChannel": {
+      "type": "string",
+      "enum": ["email", "sms", "slack", "none"],
+      "default": "email",
+      "description": "How to notify about this task"
+    },
+    "notificationCount": {
+      "type": "number",
+      "default": 0,
+      "description": "Number of notifications sent"
+    },
+    "lastNotified": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "When last notification was sent"
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the task was created"
+    },
+    "completedAt": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "When the task was completed"
+    }
+  }
+}

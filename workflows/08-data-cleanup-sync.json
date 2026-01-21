@@ -1,0 +1,367 @@
+{
+  "name": "08 - Data Cleanup & Sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * 0"
+            }
+          ]
+        }
+      },
+      "id": "weekly-cleanup",
+      "name": "Weekly Cleanup (Sun 2 AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "trigger-cleanup",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Manual Cleanup Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 500],
+      "webhookId": "cleanup-trigger-webhook"
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "getAll",
+        "locationId": "={{ $env.GHL_LOCATION_ID }}",
+        "returnAll": true
+      },
+      "id": "fetch-ghl-contacts",
+      "name": "Fetch All GHL Contacts",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [450, 400],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate and standardize data\nconst contacts = $input.all().map(item => item.json);\nconst issues = [];\nconst cleaned = [];\n\ncontacts.forEach(contact => {\n  const contactIssues = [];\n  let cleanedContact = { ...contact, originalData: { ...contact } };\n  \n  // Email validation\n  if (contact.email) {\n    const emailLower = contact.email.toLowerCase().trim();\n    if (emailLower !== contact.email) {\n      contactIssues.push('Email case/whitespace normalized');\n      cleanedContact.email = emailLower;\n    }\n    // Basic email format check\n    if (!emailLower.match(/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/)) {\n      contactIssues.push('Invalid email format');\n      cleanedContact.emailInvalid = true;\n    }\n  } else {\n    contactIssues.push('Missing email');\n    cleanedContact.missingEmail = true;\n  }\n  \n  // Phone standardization (basic)\n  if (contact.phone) {\n    const phoneDigits = contact.phone.replace(/\\D/g, '');\n    if (phoneDigits.length >= 10) {\n      // Format as +X (XXX) XXX-XXXX for US numbers\n      if (phoneDigits.length === 10) {\n        cleanedContact.phoneStandardized = `+1 (${phoneDigits.slice(0,3)}) ${phoneDigits.slice(3,6)}-${phoneDigits.slice(6)}`;\n      } else if (phoneDigits.length === 11 && phoneDigits.startsWith('1')) {\n        cleanedContact.phoneStandardized = `+1 (${phoneDigits.slice(1,4)}) ${phoneDigits.slice(4,7)}-${phoneDigits.slice(7)}`;\n      } else {\n        cleanedContact.phoneStandardized = `+${phoneDigits}`;\n      }\n      if (cleanedContact.phoneStandardized !== contact.phone) {\n        contactIssues.push('Phone standardized');\n      }\n    } else {\n      contactIssues.push('Invalid phone (too short)');\n      cleanedContact.phoneInvalid = true;\n    }\n  }\n  \n  // Name capitalization\n  if (contact.firstName) {\n    const properFirst = contact.firstName.charAt(0).toUpperCase() + contact.firstName.slice(1).toLowerCase();\n    if (properFirst !== contact.firstName) {\n      contactIssues.push('First name capitalized');\n      cleanedContact.firstName = properFirst;\n    }\n  }\n  if (contact.lastName) {\n    const properLast = contact.lastName.charAt(0).toUpperCase() + contact.lastName.slice(1).toLowerCase();\n    if (properLast !== contact.lastName) {\n      contactIssues.push('Last name capitalized');\n      cleanedContact.lastName = properLast;\n    }\n  }\n  \n  cleanedContact.issues = contactIssues;\n  cleanedContact.needsUpdate = contactIssues.length > 0;\n  cleaned.push({ json: cleanedContact });\n});\n\nreturn cleaned;"
+      },
+      "id": "validate-data",
+      "name": "Validate & Standardize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [650, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find duplicate contacts by email\nconst contacts = $input.all().map(item => item.json);\nconst emailMap = new Map();\n\ncontacts.forEach(contact => {\n  if (contact.email && !contact.emailInvalid) {\n    const email = contact.email.toLowerCase();\n    if (!emailMap.has(email)) {\n      emailMap.set(email, []);\n    }\n    emailMap.get(email).push(contact);\n  }\n});\n\n// Find duplicates (more than 1 contact per email)\nconst duplicates = [];\nconst unique = [];\n\nemailMap.forEach((contacts, email) => {\n  if (contacts.length > 1) {\n    // Sort by creation date (newest first) and mark for merge\n    const sorted = contacts.sort((a, b) => \n      new Date(b.dateAdded || 0) - new Date(a.dateAdded || 0)\n    );\n    duplicates.push({\n      email,\n      primary: sorted[0],\n      duplicates: sorted.slice(1),\n      count: contacts.length\n    });\n  } else {\n    unique.push(contacts[0]);\n  }\n});\n\n// Return both unique contacts and duplicate groups\nreturn [\n  ...unique.map(c => ({ json: { ...c, type: 'unique' } })),\n  ...duplicates.map(d => ({ json: { ...d, type: 'duplicate_group' } }))\n];"
+      },
+      "id": "detect-duplicates",
+      "name": "Detect Duplicates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-duplicate",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "duplicate_group",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "route-duplicates",
+      "name": "Has Duplicates?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1050, 400]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Duplicate Report",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Report Date": "={{ $now.toISO() }}",
+            "Email": "={{ $json.email }}",
+            "Duplicate Count": "={{ $json.count }}",
+            "Primary Contact ID": "={{ $json.primary.id }}",
+            "Primary Name": "={{ $json.primary.firstName }} {{ $json.primary.lastName }}",
+            "Duplicate IDs": "={{ $json.duplicates.map(d => d.id).join(', ') }}",
+            "Status": "Pending Review"
+          }
+        }
+      },
+      "id": "log-duplicates",
+      "name": "Log Duplicates",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1250, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "needs-update",
+              "leftValue": "={{ $json.needsUpdate }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-needs-update",
+      "name": "Needs Update?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1250, 500]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{ $json.id }}",
+        "updateFields": {
+          "email": "={{ $json.email }}",
+          "firstName": "={{ $json.firstName }}",
+          "lastName": "={{ $json.lastName }}",
+          "phone": "={{ $json.phoneStandardized || $json.phone }}"
+        }
+      },
+      "id": "update-contact",
+      "name": "Update Cleaned Contact",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [1500, 400],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate cleanup summary report\nconst allItems = $('Detect Duplicates').all().map(i => i.json);\nconst duplicateGroups = allItems.filter(i => i.type === 'duplicate_group');\nconst uniqueContacts = allItems.filter(i => i.type === 'unique');\nconst contactsWithIssues = uniqueContacts.filter(c => c.needsUpdate);\n\nconst report = {\n  runDate: new Date().toISOString(),\n  totalContacts: allItems.length,\n  uniqueContacts: uniqueContacts.length,\n  duplicateGroups: duplicateGroups.length,\n  totalDuplicates: duplicateGroups.reduce((sum, g) => sum + g.duplicates.length, 0),\n  contactsWithIssues: contactsWithIssues.length,\n  issueBreakdown: {\n    emailNormalized: contactsWithIssues.filter(c => c.issues.includes('Email case/whitespace normalized')).length,\n    invalidEmail: contactsWithIssues.filter(c => c.emailInvalid).length,\n    missingEmail: contactsWithIssues.filter(c => c.missingEmail).length,\n    phoneStandardized: contactsWithIssues.filter(c => c.issues.includes('Phone standardized')).length,\n    invalidPhone: contactsWithIssues.filter(c => c.phoneInvalid).length,\n    nameCapitalized: contactsWithIssues.filter(c => \n      c.issues.includes('First name capitalized') || c.issues.includes('Last name capitalized')\n    ).length\n  }\n};\n\nreturn [{ json: report }];"
+      },
+      "id": "generate-report",
+      "name": "Generate Cleanup Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1500, 600]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Cleanup Reports",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Run Date": "={{ $json.runDate }}",
+            "Total Contacts": "={{ $json.totalContacts }}",
+            "Unique Contacts": "={{ $json.uniqueContacts }}",
+            "Duplicate Groups": "={{ $json.duplicateGroups }}",
+            "Total Duplicates": "={{ $json.totalDuplicates }}",
+            "Contacts with Issues": "={{ $json.contactsWithIssues }}",
+            "Emails Normalized": "={{ $json.issueBreakdown.emailNormalized }}",
+            "Invalid Emails": "={{ $json.issueBreakdown.invalidEmail }}",
+            "Missing Emails": "={{ $json.issueBreakdown.missingEmail }}",
+            "Phones Standardized": "={{ $json.issueBreakdown.phoneStandardized }}",
+            "Invalid Phones": "={{ $json.issueBreakdown.invalidPhone }}",
+            "Names Capitalized": "={{ $json.issueBreakdown.nameCapitalized }}"
+          }
+        }
+      },
+      "id": "save-report",
+      "name": "Save Cleanup Report",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1700, 600],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $env.DATA_ADMIN_EMAIL || 'admin@company.com' }}",
+        "subject": "=📊 Weekly Data Cleanup Report - {{ $now.toFormat('yyyy-MM-dd') }}",
+        "emailType": "html",
+        "html": "=<h2>Data Cleanup Report</h2>\n<p><strong>Run Date:</strong> {{ $json.runDate }}</p>\n\n<h3>Summary</h3>\n<table style=\"border-collapse: collapse; width: 100%;\">\n<tr style=\"background: #f5f5f5;\"><td style=\"padding: 10px; border: 1px solid #ddd;\"><strong>Total Contacts</strong></td><td style=\"padding: 10px; border: 1px solid #ddd;\">{{ $json.totalContacts }}</td></tr>\n<tr><td style=\"padding: 10px; border: 1px solid #ddd;\"><strong>Unique Contacts</strong></td><td style=\"padding: 10px; border: 1px solid #ddd;\">{{ $json.uniqueContacts }}</td></tr>\n<tr style=\"background: #fff3cd;\"><td style=\"padding: 10px; border: 1px solid #ddd;\"><strong>Duplicate Groups Found</strong></td><td style=\"padding: 10px; border: 1px solid #ddd;\">{{ $json.duplicateGroups }}</td></tr>\n<tr style=\"background: #f8d7da;\"><td style=\"padding: 10px; border: 1px solid #ddd;\"><strong>Total Duplicates</strong></td><td style=\"padding: 10px; border: 1px solid #ddd;\">{{ $json.totalDuplicates }}</td></tr>\n<tr><td style=\"padding: 10px; border: 1px solid #ddd;\"><strong>Contacts Cleaned</strong></td><td style=\"padding: 10px; border: 1px solid #ddd;\">{{ $json.contactsWithIssues }}</td></tr>\n</table>\n\n<h3>Issues Fixed</h3>\n<ul>\n<li>Emails normalized: {{ $json.issueBreakdown.emailNormalized }}</li>\n<li>Phones standardized: {{ $json.issueBreakdown.phoneStandardized }}</li>\n<li>Names capitalized: {{ $json.issueBreakdown.nameCapitalized }}</li>\n</ul>\n\n<h3>Issues Flagged (Manual Review)</h3>\n<ul>\n<li>Invalid emails: {{ $json.issueBreakdown.invalidEmail }}</li>\n<li>Missing emails: {{ $json.issueBreakdown.missingEmail }}</li>\n<li>Invalid phones: {{ $json.issueBreakdown.invalidPhone }}</li>\n</ul>\n\n<p>Check the Google Sheet for detailed duplicate listings and cleanup history.</p>"
+      },
+      "id": "send-report-email",
+      "name": "Email Cleanup Report",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1900, 600],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Data Cleanup & Sync\n\n### What It Does:\n1. **Validates Data:**\n   - Email format validation\n   - Phone number standardization\n   - Name capitalization\n\n2. **Detects Duplicates:**\n   - Groups contacts by email\n   - Identifies primary vs duplicate records\n   - Logs for manual review\n\n3. **Auto-Cleans:**\n   - Normalizes email case\n   - Standardizes phone format\n   - Fixes name capitalization\n\n4. **Reports:**\n   - Generates summary statistics\n   - Logs to Google Sheets\n   - Emails report to admin\n\n### Schedule:\n- Runs every Sunday at 2 AM\n- Can also be triggered manually via webhook\n\n### Google Sheets Setup:\nCreate these sheets:\n- `Duplicate Report` - for duplicate logging\n- `Cleanup Reports` - for run history\n\n### Note:\nDuplicates are logged but NOT auto-merged.\nManual review recommended before merging.",
+        "height": 520,
+        "width": 380
+      },
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-100, 160]
+    }
+  ],
+  "connections": {
+    "Weekly Cleanup (Sun 2 AM)": {
+      "main": [
+        [
+          { "node": "Fetch All GHL Contacts", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Manual Cleanup Trigger": {
+      "main": [
+        [
+          { "node": "Fetch All GHL Contacts", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Fetch All GHL Contacts": {
+      "main": [
+        [
+          { "node": "Validate & Standardize", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Validate & Standardize": {
+      "main": [
+        [
+          { "node": "Detect Duplicates", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Detect Duplicates": {
+      "main": [
+        [
+          { "node": "Has Duplicates?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Has Duplicates?": {
+      "main": [
+        [
+          { "node": "Log Duplicates", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Needs Update?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Needs Update?": {
+      "main": [
+        [
+          { "node": "Update Cleaned Contact", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Generate Cleanup Report", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Update Cleaned Contact": {
+      "main": [
+        [
+          { "node": "Generate Cleanup Report", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Generate Cleanup Report": {
+      "main": [
+        [
+          { "node": "Save Cleanup Report", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Save Cleanup Report": {
+      "main": [
+        [
+          { "node": "Email Cleanup Report", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "data-cleanup" },
+    { "name": "maintenance" },
+    { "name": "sync" }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2026-01-21T20:00:00.000Z",
+  "versionId": "1"
+}

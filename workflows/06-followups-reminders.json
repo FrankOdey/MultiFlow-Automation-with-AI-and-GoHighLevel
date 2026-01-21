@@ -1,0 +1,406 @@
+{
+  "name": "06 - Follow-ups & Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "daily-check",
+      "name": "Daily Check (8 AM)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "schedule-reminder",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Create Reminder Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 550],
+      "webhookId": "schedule-reminder-webhook"
+    },
+    {
+      "parameters": {
+        "operation": "list",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Reminders",
+          "mode": "name"
+        },
+        "filterByFormula": "=AND({Status} != 'Completed', IS_BEFORE({Due Date}, DATEADD(NOW(), 1, 'days')))"
+      },
+      "id": "get-due-reminders",
+      "name": "Get Due Reminders",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [400, 300],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Categorize reminders by urgency\nconst reminders = $input.all().map(item => item.json);\nconst now = new Date();\nconst today = new Date(now.getFullYear(), now.getMonth(), now.getDate());\n\nconst categorized = reminders.map(r => {\n  const dueDate = new Date(r.fields['Due Date']);\n  const daysDiff = Math.floor((dueDate - today) / (1000 * 60 * 60 * 24));\n  \n  let urgency, priority;\n  if (daysDiff < 0) {\n    urgency = 'overdue';\n    priority = 'critical';\n  } else if (daysDiff === 0) {\n    urgency = 'due_today';\n    priority = 'high';\n  } else if (daysDiff === 1) {\n    urgency = 'due_tomorrow';\n    priority = 'medium';\n  } else {\n    urgency = 'upcoming';\n    priority = 'low';\n  }\n  \n  return {\n    json: {\n      id: r.id,\n      title: r.fields['Title'] || r.fields['Name'],\n      description: r.fields['Description'] || '',\n      dueDate: r.fields['Due Date'],\n      assignee: r.fields['Assignee'] || '',\n      assigneeEmail: r.fields['Assignee Email'] || '',\n      assigneePhone: r.fields['Assignee Phone'] || '',\n      contactId: r.fields['Contact ID'] || '',\n      type: r.fields['Type'] || 'task',\n      channel: r.fields['Notification Channel'] || 'email',\n      urgency,\n      priority,\n      daysDiff\n    }\n  };\n});\n\nreturn categorized;"
+      },
+      "id": "categorize-reminders",
+      "name": "Categorize by Urgency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [600, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "overdue",
+              "leftValue": "={{ $json.urgency }}",
+              "rightValue": "overdue",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "due-today",
+              "leftValue": "={{ $json.urgency }}",
+              "rightValue": "due_today",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "upcoming",
+              "leftValue": "={{ $json.urgency }}",
+              "rightValue": "due_tomorrow",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "urgency-switch",
+      "name": "Route by Urgency",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [800, 300]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.assigneeEmail }}",
+        "subject": "=🚨 OVERDUE: {{ $json.title }}",
+        "emailType": "html",
+        "html": "=<div style=\"background: #ff4444; color: white; padding: 20px; text-align: center;\">\n<h1>⚠️ OVERDUE REMINDER</h1>\n</div>\n<div style=\"padding: 20px;\">\n<h2>{{ $json.title }}</h2>\n<p><strong>Was Due:</strong> {{ $json.dueDate }}</p>\n<p><strong>Days Overdue:</strong> {{ Math.abs($json.daysDiff) }}</p>\n<p>{{ $json.description }}</p>\n<hr>\n<p style=\"color: #666;\">This task requires immediate attention. Please complete it ASAP or update the due date.</p>\n</div>"
+      },
+      "id": "send-overdue-email",
+      "name": "Send Overdue Alert",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1050, 100],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.assigneeEmail }}",
+        "subject": "=⏰ Due Today: {{ $json.title }}",
+        "emailType": "html",
+        "html": "=<div style=\"background: #ff9800; color: white; padding: 20px; text-align: center;\">\n<h1>📅 Due Today</h1>\n</div>\n<div style=\"padding: 20px;\">\n<h2>{{ $json.title }}</h2>\n<p><strong>Due:</strong> {{ $json.dueDate }}</p>\n<p>{{ $json.description }}</p>\n<hr>\n<p>Don't forget to complete this task today!</p>\n</div>"
+      },
+      "id": "send-today-email",
+      "name": "Send Due Today Reminder",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1050, 300],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.assigneeEmail }}",
+        "subject": "=📌 Upcoming: {{ $json.title }} (Due Tomorrow)",
+        "emailType": "html",
+        "html": "=<div style=\"background: #4caf50; color: white; padding: 20px; text-align: center;\">\n<h1>📆 Coming Up</h1>\n</div>\n<div style=\"padding: 20px;\">\n<h2>{{ $json.title }}</h2>\n<p><strong>Due:</strong> {{ $json.dueDate }}</p>\n<p>{{ $json.description }}</p>\n<hr>\n<p>This is a friendly advance notice for tomorrow's deadline.</p>\n</div>"
+      },
+      "id": "send-upcoming-email",
+      "name": "Send Advance Notice",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1050, 500],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-phone",
+              "leftValue": "={{ $json.assigneePhone }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "is-critical",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "critical",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-sms-needed",
+      "name": "SMS for Critical?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1300, 100]
+    },
+    {
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "locationId": "={{ $env.GHL_LOCATION_ID }}",
+        "contactId": "={{ $json.contactId }}",
+        "message": "=🚨 OVERDUE: {{ $json.title }} - Due {{ $json.dueDate }}. Please complete ASAP!"
+      },
+      "id": "send-sms-alert",
+      "name": "Send SMS Alert",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [1550, 50],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Reminders",
+          "mode": "name"
+        },
+        "id": "={{ $json.id }}",
+        "fields": {
+          "Last Notified": "={{ $now.toISO() }}",
+          "Notification Count": "={{ ($json.fields?.['Notification Count'] || 0) + 1 }}"
+        }
+      },
+      "id": "update-reminder",
+      "name": "Update Notification Sent",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1550, 300],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Create new reminder from webhook\nconst data = $input.first().json;\n\nconst reminder = {\n  fields: {\n    'Title': data.title,\n    'Description': data.description || '',\n    'Due Date': data.dueDate,\n    'Assignee': data.assignee || '',\n    'Assignee Email': data.assigneeEmail,\n    'Assignee Phone': data.assigneePhone || '',\n    'Contact ID': data.contactId || '',\n    'Type': data.type || 'follow-up',\n    'Notification Channel': data.channel || 'email',\n    'Status': 'Pending',\n    'Created': new Date().toISOString()\n  }\n};\n\nreturn [{ json: reminder }];"
+      },
+      "id": "prepare-reminder",
+      "name": "Prepare Reminder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 550]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "value": "YOUR_AIRTABLE_BASE_ID",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "Reminders",
+          "mode": "name"
+        },
+        "fields": "={{ $json.fields }}"
+      },
+      "id": "create-reminder",
+      "name": "Create Reminder in Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [600, 550],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "AIRTABLE_CREDENTIAL_ID",
+          "name": "Airtable Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## Follow-ups & Reminders\n\n### How It Works:\n1. Daily check at 8 AM for due/overdue items\n2. Categorizes by urgency (overdue, due today, upcoming)\n3. Sends appropriate notifications by channel\n4. SMS alerts for critical overdue items\n5. Tracks notification history\n\n### Airtable Schema (Reminders table):\n- Title (text)\n- Description (long text)\n- Due Date (date)\n- Assignee (text)\n- Assignee Email (email)\n- Assignee Phone (phone)\n- Contact ID (text) - GHL contact ID\n- Type (select): follow-up, task, meeting, call\n- Notification Channel (select): email, sms, both\n- Status (select): Pending, In Progress, Completed\n- Last Notified (datetime)\n- Notification Count (number)\n- Created (datetime)\n\n### Create Reminder via Webhook:\n```json\n{\n  \"title\": \"Follow up with John\",\n  \"description\": \"Discuss proposal\",\n  \"dueDate\": \"2026-01-25\",\n  \"assignee\": \"Sales Team\",\n  \"assigneeEmail\": \"sales@company.com\",\n  \"channel\": \"email\"\n}\n```",
+        "height": 560,
+        "width": 380
+      },
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-100, 100]
+    }
+  ],
+  "connections": {
+    "Daily Check (8 AM)": {
+      "main": [
+        [
+          { "node": "Get Due Reminders", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Get Due Reminders": {
+      "main": [
+        [
+          { "node": "Categorize by Urgency", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Categorize by Urgency": {
+      "main": [
+        [
+          { "node": "Route by Urgency", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Route by Urgency": {
+      "main": [
+        [
+          { "node": "Send Overdue Alert", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Send Due Today Reminder", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Send Advance Notice", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Send Overdue Alert": {
+      "main": [
+        [
+          { "node": "SMS for Critical?", "type": "main", "index": 0 },
+          { "node": "Update Notification Sent", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Send Due Today Reminder": {
+      "main": [
+        [
+          { "node": "Update Notification Sent", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Send Advance Notice": {
+      "main": [
+        [
+          { "node": "Update Notification Sent", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "SMS for Critical?": {
+      "main": [
+        [
+          { "node": "Send SMS Alert", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    },
+    "Create Reminder Webhook": {
+      "main": [
+        [
+          { "node": "Prepare Reminder", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Prepare Reminder": {
+      "main": [
+        [
+          { "node": "Create Reminder in Airtable", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "reminders" },
+    { "name": "follow-ups" },
+    { "name": "notifications" }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2026-01-21T20:00:00.000Z",
+  "versionId": "1"
+}

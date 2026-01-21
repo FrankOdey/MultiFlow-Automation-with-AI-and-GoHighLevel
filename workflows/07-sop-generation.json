@@ -1,0 +1,260 @@
+{
+  "name": "07 - SOP Generation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "generate-sop",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "SOP Request Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300],
+      "webhookId": "generate-sop-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, message: 'SOP generation started', requestId: $json.requestId }) }}"
+      },
+      "id": "webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [400, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse SOP request\nconst data = $input.first().json;\n\nconst sopRequest = {\n  requestId: data.requestId || Date.now().toString(),\n  processName: data.processName || data.title || data.name,\n  description: data.description || data.process || '',\n  department: data.department || data.team || 'General',\n  category: data.category || 'Operations',\n  steps: data.steps || [],  // Optional pre-defined steps\n  tools: data.tools || [],  // Tools/software involved\n  owner: data.owner || data.processOwner || '',\n  frequency: data.frequency || 'As needed',\n  estimatedTime: data.estimatedTime || data.duration || '',\n  prerequisites: data.prerequisites || [],\n  notes: data.notes || data.additionalInfo || '',\n  createdAt: new Date().toISOString()\n};\n\nif (!sopRequest.processName) {\n  throw new Error('Process name is required');\n}\n\nreturn [{ json: sopRequest }];"
+      },
+      "id": "parse-request",
+      "name": "Parse SOP Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o",
+        "options": {
+          "temperature": 0.4
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a professional technical writer specializing in Standard Operating Procedures (SOPs). Create clear, actionable, and well-structured SOPs following industry best practices.\n\nFormat the SOP in Markdown with this structure:\n\n# [Process Name] - Standard Operating Procedure\n\n## Document Information\n| Field | Value |\n|-------|-------|\n| Document ID | SOP-[unique-id] |\n| Version | 1.0 |\n| Effective Date | [today's date] |\n| Department | [department] |\n| Process Owner | [owner] |\n| Review Frequency | Annual |\n\n## Purpose\n[1-2 sentences explaining why this SOP exists]\n\n## Scope\n[Who this applies to and what it covers]\n\n## Prerequisites\n- [List of requirements before starting]\n\n## Tools & Resources Required\n- [List of tools, software, access needed]\n\n## Procedure Steps\n\n### Step 1: [Step Title]\n**Responsible:** [Role]\n**Time Estimate:** [duration]\n\n1. [Detailed action]\n2. [Detailed action]\n\n> ⚠️ **Important:** [Any warnings or critical notes]\n\n[...continue for all steps...]\n\n## Quality Checkpoints\n- [ ] [Verification item]\n- [ ] [Verification item]\n\n## Troubleshooting\n| Issue | Solution |\n|-------|----------|\n| [Common problem] | [Resolution] |\n\n## Related Documents\n- [Links to related SOPs or resources]\n\n## Revision History\n| Version | Date | Changes | Author |\n|---------|------|---------|--------|\n| 1.0 | [date] | Initial release | [author] |",
+              "role": "system"
+            },
+            {
+              "content": "=Create a comprehensive SOP based on this information:\n\n**Process Name:** {{ $json.processName }}\n**Description:** {{ $json.description }}\n**Department:** {{ $json.department }}\n**Category:** {{ $json.category }}\n**Process Owner:** {{ $json.owner || 'To be assigned' }}\n**Frequency:** {{ $json.frequency }}\n**Estimated Time:** {{ $json.estimatedTime || 'To be determined' }}\n\n**Pre-defined Steps (if any):**\n{{ $json.steps.length > 0 ? $json.steps.map((s, i) => (i+1) + '. ' + s).join('\\n') : 'None provided - please create logical steps' }}\n\n**Tools/Software Involved:**\n{{ $json.tools.length > 0 ? $json.tools.join(', ') : 'Determine based on process' }}\n\n**Prerequisites:**\n{{ $json.prerequisites.length > 0 ? $json.prerequisites.join(', ') : 'Determine based on process' }}\n\n**Additional Notes:**\n{{ $json.notes || 'None' }}",
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "id": "generate-sop",
+      "name": "AI Generate SOP",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [600, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge request with generated SOP\nconst request = $('Parse SOP Request').first().json;\nconst sopContent = $input.first().json.message?.content || $input.first().json.text;\n\n// Extract document ID if present\nconst docIdMatch = sopContent.match(/SOP-([\\w-]+)/);\nconst documentId = docIdMatch ? docIdMatch[0] : `SOP-${request.requestId}`;\n\nconst result = {\n  ...request,\n  documentId,\n  sopContent,\n  generatedAt: new Date().toISOString()\n};\n\nreturn [{ json: result }];"
+      },
+      "id": "format-sop",
+      "name": "Format SOP Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [800, 300]
+    },
+    {
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "parent": {
+          "__rl": true,
+          "value": "YOUR_NOTION_SOP_DATABASE_ID",
+          "mode": "id"
+        },
+        "title": "={{ $json.processName }} - SOP",
+        "properties": {
+          "property": [
+            {
+              "key": "Document ID",
+              "type": "richText",
+              "richTextValue": "={{ $json.documentId }}"
+            },
+            {
+              "key": "Department",
+              "type": "select",
+              "selectValue": "={{ $json.department }}"
+            },
+            {
+              "key": "Category",
+              "type": "select",
+              "selectValue": "={{ $json.category }}"
+            },
+            {
+              "key": "Status",
+              "type": "select",
+              "selectValue": "Draft"
+            },
+            {
+              "key": "Owner",
+              "type": "richText",
+              "richTextValue": "={{ $json.owner }}"
+            },
+            {
+              "key": "Created",
+              "type": "date",
+              "dateValue": "={{ $json.createdAt }}"
+            }
+          ]
+        },
+        "content": "={{ $json.sopContent }}"
+      },
+      "id": "save-to-notion",
+      "name": "Save SOP to Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1000, 300],
+      "credentials": {
+        "notionApi": {
+          "id": "NOTION_CREDENTIAL_ID",
+          "name": "Notion Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.owner || $env.SOP_REVIEW_EMAIL || 'team@company.com' }}",
+        "subject": "=📋 New SOP Ready for Review: {{ $json.processName }}",
+        "emailType": "html",
+        "html": "=<h2>New SOP Generated</h2>\n<p><strong>Process:</strong> {{ $json.processName }}</p>\n<p><strong>Document ID:</strong> {{ $json.documentId }}</p>\n<p><strong>Department:</strong> {{ $json.department }}</p>\n<p><strong>Category:</strong> {{ $json.category }}</p>\n<p><strong>Generated:</strong> {{ $json.generatedAt }}</p>\n\n<hr>\n\n<h3>Preview:</h3>\n<div style=\"background: #f9f9f9; padding: 15px; border-radius: 8px; font-family: monospace; white-space: pre-wrap;\">\n{{ $json.sopContent.substring(0, 800) }}...\n</div>\n\n<br>\n<p>Please review the complete SOP in Notion and update status from 'Draft' to 'Active' once approved.</p>\n\n<a href=\"https://notion.so\" style=\"display: inline-block; background: #000; color: #fff; padding: 12px 24px; text-decoration: none; border-radius: 6px;\">Review in Notion</a>"
+      },
+      "id": "notify-owner",
+      "name": "Notify for Review",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1200, 300],
+      "credentials": {
+        "smtp": {
+          "id": "SMTP_CREDENTIAL_ID",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "SOP Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $now.toISO() }}",
+            "Document ID": "={{ $json.documentId }}",
+            "Process Name": "={{ $json.processName }}",
+            "Department": "={{ $json.department }}",
+            "Category": "={{ $json.category }}",
+            "Owner": "={{ $json.owner }}",
+            "Status": "Draft",
+            "Notion Link": "={{ $('Save SOP to Notion').first().json.url || '' }}"
+          }
+        }
+      },
+      "id": "log-sop",
+      "name": "Log to SOP Registry",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1200, 500],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "## SOP Generation Workflow\n\n### How to Use:\nSend a POST request with process details to auto-generate a professional SOP.\n\n### Sample Payload:\n```json\n{\n  \"processName\": \"New Employee Onboarding\",\n  \"description\": \"Complete onboarding process for new hires including IT setup, HR forms, and training\",\n  \"department\": \"Human Resources\",\n  \"category\": \"Onboarding\",\n  \"owner\": \"hr@company.com\",\n  \"frequency\": \"Per new hire\",\n  \"estimatedTime\": \"3-5 days\",\n  \"steps\": [\n    \"Send welcome email\",\n    \"Set up IT accounts\",\n    \"Complete HR paperwork\",\n    \"Schedule orientation\",\n    \"Assign mentor\"\n  ],\n  \"tools\": [\"Gmail\", \"Google Workspace\", \"BambooHR\", \"Slack\"],\n  \"prerequisites\": [\"Signed offer letter\", \"Background check complete\"]\n}\n```\n\n### Notion Database Properties:\n- Document ID (text)\n- Department (select)\n- Category (select)\n- Status (select): Draft, Under Review, Active, Archived\n- Owner (text)\n- Created (date)\n- Last Updated (date)",
+        "height": 500,
+        "width": 400
+      },
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-100, 120]
+    }
+  ],
+  "connections": {
+    "SOP Request Webhook": {
+      "main": [
+        [
+          { "node": "Parse SOP Request", "type": "main", "index": 0 },
+          { "node": "Webhook Response", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse SOP Request": {
+      "main": [
+        [
+          { "node": "AI Generate SOP", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "AI Generate SOP": {
+      "main": [
+        [
+          { "node": "Format SOP Output", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Format SOP Output": {
+      "main": [
+        [
+          { "node": "Save SOP to Notion", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Save SOP to Notion": {
+      "main": [
+        [
+          { "node": "Notify for Review", "type": "main", "index": 0 },
+          { "node": "Log to SOP Registry", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "sop" },
+    { "name": "documentation" },
+    { "name": "ai-powered" }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-21T20:00:00.000Z",
+  "versionId": "1"
+}

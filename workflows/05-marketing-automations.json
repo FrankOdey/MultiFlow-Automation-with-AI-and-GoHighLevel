@@ -1,0 +1,364 @@
+{
+  "name": "05 - Marketing Automations",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "marketing-trigger",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Campaign Trigger Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 300],
+      "webhookId": "marketing-trigger-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse and validate campaign trigger\nconst data = $input.first().json;\n\nconst campaign = {\n  triggerId: data.triggerId || Date.now().toString(),\n  campaignType: data.campaignType || data.type || 'email',  // email, sms, both\n  templateId: data.templateId || data.template,\n  contactId: data.contactId || data.contact_id,\n  contactEmail: data.email,\n  contactPhone: data.phone,\n  contactName: data.name || data.firstName,\n  segment: data.segment || 'general',\n  subject: data.subject,\n  message: data.message,\n  personalization: {\n    firstName: data.firstName || data.first_name || '',\n    lastName: data.lastName || data.last_name || '',\n    company: data.company || '',\n    customFields: data.customFields || {}\n  },\n  scheduleAt: data.scheduleAt || null,  // ISO timestamp for scheduled sends\n  variant: data.variant || 'A',  // For A/B testing\n  tags: data.tags || [],\n  createdAt: new Date().toISOString()\n};\n\n// Validate required fields\nif (!campaign.contactEmail && !campaign.contactPhone && !campaign.contactId) {\n  throw new Error('Contact email, phone, or ID is required');\n}\n\nreturn [{ json: campaign }];"
+      },
+      "id": "parse-trigger",
+      "name": "Parse Campaign Trigger",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-scheduled",
+              "leftValue": "={{ $json.scheduleAt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check-scheduled",
+      "name": "Is Scheduled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [600, 300]
+    },
+    {
+      "parameters": {
+        "amount": "={{ Math.max(0, (new Date($json.scheduleAt) - new Date()) / 1000) }}",
+        "unit": "seconds"
+      },
+      "id": "wait-scheduled",
+      "name": "Wait Until Scheduled",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [800, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "email-only",
+              "leftValue": "={{ $json.campaignType }}",
+              "rightValue": "email",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "sms-only",
+              "leftValue": "={{ $json.campaignType }}",
+              "rightValue": "sms",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "both",
+              "leftValue": "={{ $json.campaignType }}",
+              "rightValue": "both",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "channel-switch",
+      "name": "Route by Channel",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1000, 300]
+    },
+    {
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "locationId": "={{ $env.GHL_LOCATION_ID }}",
+        "contactId": "={{ $json.contactId }}",
+        "emailTemplateId": "={{ $json.templateId }}",
+        "additionalFields": {
+          "subject": "={{ $json.subject }}",
+          "html": "={{ $json.message }}",
+          "altText": "={{ $json.message?.replace(/<[^>]*>/g, '') }}"
+        }
+      },
+      "id": "ghl-send-email",
+      "name": "Send Email via GHL",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [1250, 150],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "sms",
+        "operation": "send",
+        "locationId": "={{ $env.GHL_LOCATION_ID }}",
+        "contactId": "={{ $json.contactId }}",
+        "message": "={{ $json.message?.replace(/<[^>]*>/g, '').substring(0, 160) }}"
+      },
+      "id": "ghl-send-sms",
+      "name": "Send SMS via GHL",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [1250, 350],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Send both email and SMS\nconst campaign = $input.first().json;\n\n// Return two items - one for email, one for SMS\nreturn [\n  { json: { ...campaign, sendType: 'email' } },\n  { json: { ...campaign, sendType: 'sms' } }\n];"
+      },
+      "id": "split-channels",
+      "name": "Split for Both Channels",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 550]
+    },
+    {
+      "parameters": {
+        "resource": "contact",
+        "operation": "update",
+        "contactId": "={{ $json.contactId }}",
+        "updateFields": {
+          "tags": "={{ [...($json.tags || []), 'campaign-sent', 'sent-' + $now.toFormat('yyyy-MM-dd')] }}"
+        }
+      },
+      "id": "update-contact-tags",
+      "name": "Update Contact Tags",
+      "type": "n8n-nodes-base.highLevel",
+      "typeVersion": 1,
+      "position": [1500, 300],
+      "credentials": {
+        "highLevelOAuth2Api": {
+          "id": "GHL_CREDENTIAL_ID",
+          "name": "GoHighLevel Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Campaign Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Timestamp": "={{ $now.toISO() }}",
+            "Trigger ID": "={{ $json.triggerId }}",
+            "Campaign Type": "={{ $json.campaignType }}",
+            "Contact ID": "={{ $json.contactId }}",
+            "Contact Email": "={{ $json.contactEmail }}",
+            "Contact Phone": "={{ $json.contactPhone }}",
+            "Segment": "={{ $json.segment }}",
+            "Variant": "={{ $json.variant }}",
+            "Status": "Sent"
+          }
+        }
+      },
+      "id": "log-campaign",
+      "name": "Log to Campaign Tracker",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1700, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "weekly-schedule",
+      "name": "Weekly Campaign (Mon 9am)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 550]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate weekly campaign batch\n// This would query your CRM for eligible contacts\n\nconst campaignConfig = {\n  subject: 'Your Weekly Update',\n  campaignType: 'email',\n  segment: 'newsletter-subscribers',\n  templateId: 'YOUR_TEMPLATE_ID'\n};\n\n// Return placeholder - in production, query GHL for contacts\nreturn [{ json: campaignConfig }];"
+      },
+      "id": "prepare-batch",
+      "name": "Prepare Campaign Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 550]
+    },
+    {
+      "parameters": {
+        "content": "## Marketing Automations\n\n### Trigger Types:\n1. **Webhook** - Event-driven campaigns\n2. **Scheduled** - Recurring campaigns (weekly, daily, etc.)\n\n### Campaign Types:\n- `email` - Email only via GoHighLevel\n- `sms` - SMS only via GoHighLevel\n- `both` - Send via both channels\n\n### Sample Webhook Payload:\n```json\n{\n  \"campaignType\": \"both\",\n  \"contactId\": \"ghl_contact_id\",\n  \"email\": \"user@example.com\",\n  \"phone\": \"+1234567890\",\n  \"firstName\": \"John\",\n  \"subject\": \"Special Offer Inside!\",\n  \"message\": \"<p>Hi {{firstName}}, check this out!</p>\",\n  \"segment\": \"hot-leads\",\n  \"variant\": \"A\",\n  \"scheduleAt\": \"2026-01-22T09:00:00Z\"\n}\n```\n\n### A/B Testing:\nPass `variant: 'A'` or `variant: 'B'` to track different versions.",
+        "height": 440,
+        "width": 380
+      },
+      "id": "sticky-note",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-100, 140]
+    }
+  ],
+  "connections": {
+    "Campaign Trigger Webhook": {
+      "main": [
+        [
+          { "node": "Parse Campaign Trigger", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse Campaign Trigger": {
+      "main": [
+        [
+          { "node": "Is Scheduled?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Is Scheduled?": {
+      "main": [
+        [
+          { "node": "Wait Until Scheduled", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Route by Channel", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Wait Until Scheduled": {
+      "main": [
+        [
+          { "node": "Route by Channel", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Route by Channel": {
+      "main": [
+        [
+          { "node": "Send Email via GHL", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Send SMS via GHL", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Split for Both Channels", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Send Email via GHL": {
+      "main": [
+        [
+          { "node": "Update Contact Tags", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Send SMS via GHL": {
+      "main": [
+        [
+          { "node": "Update Contact Tags", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Split for Both Channels": {
+      "main": [
+        [
+          { "node": "Send Email via GHL", "type": "main", "index": 0 },
+          { "node": "Send SMS via GHL", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Update Contact Tags": {
+      "main": [
+        [
+          { "node": "Log to Campaign Tracker", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Weekly Campaign (Mon 9am)": {
+      "main": [
+        [
+          { "node": "Prepare Campaign Batch", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "marketing" },
+    { "name": "gohighlevel" },
+    { "name": "campaigns" }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2026-01-21T20:00:00.000Z",
+  "versionId": "1"
+}
